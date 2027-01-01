@@ -2001,6 +2001,134 @@ local Library do
                     CornerRadius = UDimNew(0, 6)
                 })
 
+                --// Water waves: above the window background, below all content
+                do
+                    local STEP, SEGMENT, RADIUS = 4, 8, 6
+                    local WHITE = FromRGB(255, 255, 255)
+                    -- Base = height above the bottom edge
+                    local Layers = {
+                        { Base = 138, Amp = 17, Length = 290, Speed = 26, Color = FromRGB(0, 80, 190), Alpha = 0.5 },
+                        { Base = 102, Amp = 14, Length = 232, Speed = 42, Color = FromRGB(0, 145, 255), Alpha = 0.62 },
+                        { Base = 64, Amp = 11, Length = 174, Speed = 60, Color = FromRGB(110, 225, 255), Alpha = 0.66 },
+                    }
+
+                    local function NewFrame(Parent)
+                        local Frame = InstanceNew("Frame")
+                        Frame.Name = "\0"
+                        Frame.BorderSizePixel = 0
+                        Frame.ZIndex = 0
+                        Frame.Parent = Parent
+                        return Frame
+                    end
+
+                    -- fixed draw order so the picture can never cover the water
+                    MainFrameInstance.ZIndex = -3
+                    Items["Background"].Instance.ZIndex = -2
+                    Items["BackgroundDim"].Instance.ZIndex = -1
+
+                    local Root = NewFrame(MainFrameInstance)
+                    Root.BackgroundTransparency = 1
+                    Root.Size = UDim2New(1, 0, 1, 0)
+                    Window.WaveRoot = Root
+
+                    -- water only when no background picture is showing
+                    local Picture = Items["Background"].Instance
+                    local function UpdateWater()
+                        Root.Visible = not Picture.Visible
+                    end
+                    Library:Connect(Picture:GetPropertyChangedSignal("Visible"), UpdateWater)
+                    UpdateWater()
+
+                    for _, Layer in Layers do
+                        Layer.Holder = NewFrame(Root)
+                        Layer.Holder.BackgroundTransparency = 1
+                        Layer.Holder.Size = UDim2New(1, 0, 1, 0)
+                        Layer.Fills, Layer.Crests = { }, { }
+                    end
+
+                    -- keeps the water inside the rounded bottom corners
+                    local function CornerInset(X, Width)
+                        local Edge = math.min(X, Width - X)
+                        if Edge >= RADIUS then
+                            return 0
+                        end
+                        return math.ceil(RADIUS - math.sqrt(RADIUS ^ 2 - (RADIUS - math.max(Edge, 0)) ^ 2))
+                    end
+
+                    local function Draw(Time)
+                        local Width, Height = MainFrameInstance.Size.X.Offset, MainFrameInstance.Size.Y.Offset
+                        local Columns, Segments = math.ceil(Width / STEP), math.ceil(Width / SEGMENT)
+
+                        for _, Layer in Layers do
+                            local K = math.pi * 2 / Layer.Length
+                            local function Wave(X)
+                                local Phase = (X + Time * Layer.Speed) * K
+                                return Height - Layer.Base + Layer.Amp * math.sin(Phase) + Layer.Amp * 0.18 * math.sin(Phase * 2 + 1)
+                            end
+
+                            for Index = 1, math.max(Columns, #Layer.Fills) do
+                                local Fill = Layer.Fills[Index]
+                                if not Fill then
+                                    Fill = NewFrame(Layer.Holder)
+                                    Fill.BackgroundColor3 = Layer.Color
+                                    Fill.BackgroundTransparency = Layer.Alpha
+                                    local Shade = InstanceNew("UIGradient")
+                                    Shade.Color = ColorSequence.new(WHITE, FromRGB(90, 100, 140))
+                                    Shade.Rotation = 90
+                                    Shade.Parent = Fill
+                                    Layer.Fills[Index] = Fill
+                                end
+
+                                Fill.Visible = Index <= Columns
+                                if Fill.Visible then
+                                    local X = (Index - 1) * STEP
+                                    local Size = math.min(STEP, Width - X)
+                                    local Top = MathFloor(Wave(X + Size / 2) + 0.5)
+                                    local Bottom = Height - CornerInset(X + Size / 2, Width)
+                                    Fill.Position = UDim2FromOffset(X, Top)
+                                    Fill.Size = UDim2FromOffset(Size, math.max(Bottom - Top, 0))
+                                end
+                            end
+
+                            for Index = 1, math.max(Segments, #Layer.Crests) do
+                                local Crest = Layer.Crests[Index]
+                                if not Crest then
+                                    Crest = NewFrame(Layer.Holder)
+                                    Crest.AnchorPoint = Vector2New(0.5, 0.5)
+                                    Crest.BackgroundColor3 = Layer.Color:Lerp(WHITE, 0.6)
+                                    Crest.BackgroundTransparency = Layer.Alpha
+                                    Layer.Crests[Index] = Crest
+                                end
+
+                                Crest.Visible = Index <= Segments
+                                if Crest.Visible then
+                                    local X1 = (Index - 1) * SEGMENT
+                                    local X2 = math.min(X1 + SEGMENT, Width)
+                                    local Y1, Y2 = Wave(X1), Wave(X2)
+                                    -- scale position allows sub-pixel movement
+                                    Crest.Position = UDim2New((X1 + X2) / 2 / Width, 0, (Y1 + Y2) / 2 / Height, 0)
+                                    Crest.Size = UDim2FromOffset(math.sqrt((X2 - X1) ^ 2 + (Y2 - Y1) ^ 2) + 0.5, 3)
+                                    Crest.Rotation = math.deg(math.atan2(Y2 - Y1, X2 - X1))
+                                end
+                            end
+                        end
+                    end
+
+                    local Time, Pending = 0, 0
+                    Draw(0)
+                    Library:Connect(RunService.RenderStepped, function(Delta)
+                        Time = Time + Delta
+                        Pending = Pending + Delta
+                        if Pending >= 1 / 30 and MainFrameInstance.Visible and Root.Visible then
+                            Pending = 0
+                            Draw(Time)
+                        end
+                    end)
+
+                    -- glass look so the water shows through section panels
+                    Library:SetPanelTransparency(tonumber(Data.PanelTransparency or Data.panelTransparency) or 0.4)
+                end
+
                 Items["Sidebar"] = Instances:Create("Frame", {
                     Parent = Items["MainFrame"].Instance,
                     Name = "\0",
@@ -2264,12 +2392,19 @@ end)
                     Items["MainFrame"].Instance.Visible = true 
                 end
 
+                Window.WaveRoot.Visible = Bool and not Items["Background"].Instance.Visible
+
                 local Descendants = Items["MainFrame"].Instance:GetDescendants()
                 TableInsert(Descendants, Items["MainFrame"].Instance)
 
                 local NewTween
 
                 for Index, Value in Descendants do 
+                    -- the water is shown / hidden as one piece, not faded frame by frame
+                    if Value == Window.WaveRoot or Value:IsDescendantOf(Window.WaveRoot) then
+                        continue
+                    end
+
                     local TransparencyProperty = Tween:GetProperty(Value)
 
                     if not TransparencyProperty then
@@ -2310,7 +2445,7 @@ end)
                     BackgroundToken = BackgroundToken + 1
                     Items["Background"].Instance.Image = ""
                     Items["Background"].Instance.Visible = false
-                    Library:SetPanelTransparency(0)
+                    Library:SetPanelTransparency(PanelTransparency)
                     Library:SetElementTransparency(0)
                 end
 
@@ -2340,11 +2475,27 @@ end)
                             return
                         end
 
-                        Items["Background"].Instance.Image = Resolved
+                        local Animated = type(Resolved) == "table"
+                        Items["Background"].Instance.Image = Animated and Resolved.Frames[1] or Resolved
                         Items["Background"].Instance.Visible = true
                         ApplyLook()
                         Library:SetPanelTransparency(PanelTransparency)
                         Library:SetElementTransparency(ElementTransparency)
+
+                        if Animated and #Resolved.Frames > 1 then
+                            local Picture = Items["Background"].Instance
+                            local Index = 1
+
+                            -- stops when the picture is changed / removed / unloaded
+                            while Token == BackgroundToken and Picture.Parent do
+                                task.wait(Resolved.Delays[Index])
+
+                                if Token == BackgroundToken then
+                                    Index = Index % #Resolved.Frames + 1
+                                    Picture.Image = Resolved.Frames[Index]
+                                end
+                            end
+                        end
                     end)
                 end
 
@@ -5591,6 +5742,312 @@ function Library:SetPanelTransparency(Value)
     end
 end
 
+-- // GIF -> PNG frames (Roblox cannot animate GIF files by itself)
+do
+    local GifTool = {}
+    local byte, char, floor, unpack = string.byte, string.char, math.floor, table.unpack or unpack
+
+    local CrcTable = {}
+    for n = 0, 255 do
+        local c = n
+        for _ = 1, 8 do
+            if c % 2 == 1 then c = bit32.bxor(0xEDB88320, floor(c / 2)) else c = floor(c / 2) end
+        end
+        CrcTable[n] = c
+    end
+
+    local function U32(v)
+        return char(floor(v / 16777216) % 256, floor(v / 65536) % 256, floor(v / 256) % 256, v % 256)
+    end
+
+    local function Chunk(Kind, Data)
+        local Body, c = Kind .. Data, 0xFFFFFFFF
+        for i = 1, #Body do
+            c = bit32.bxor(CrcTable[bit32.bxor(c % 256, byte(Body, i))], floor(c / 256))
+        end
+        return U32(#Data) .. Body .. U32(bit32.bxor(c, 0xFFFFFFFF))
+    end
+
+    -- uncompressed RGB PNG, Raw = scanlines each starting with a 0 filter byte
+    local function EncodePng(Raw, Width, Height)
+        local a, b = 1, 0
+        for i = 1, #Raw do
+            a = (a + byte(Raw, i)) % 65521
+            b = (b + a) % 65521
+        end
+        local Parts = { "\120\1" }
+        for i = 1, #Raw, 65535 do
+            local Block = string.sub(Raw, i, i + 65534)
+            local Len, Last = #Block, (i + 65535 > #Raw) and 1 or 0
+            Parts[#Parts + 1] = char(Last, Len % 256, floor(Len / 256), (65535 - Len) % 256, floor((65535 - Len) / 256))
+            Parts[#Parts + 1] = Block
+        end
+        Parts[#Parts + 1] = U32(b * 65536 + a)
+        return "\137PNG\r\n\26\n"
+            .. Chunk("IHDR", U32(Width) .. U32(Height) .. "\8\2\0\0\0")
+            .. Chunk("IDAT", table.concat(Parts))
+            .. Chunk("IEND", "")
+    end
+
+    -- read the block structure without decoding pixels
+    local function Parse(Data)
+        local function U16(p)
+            local l, h = byte(Data, p, p + 1)
+            return (l or 0) + (h or 0) * 256
+        end
+        local function Palette(p, Count)
+            local List = {}
+            for i = 0, Count - 1 do
+                local r, g, b = byte(Data, p + i * 3, p + i * 3 + 2)
+                List[i] = (r or 0) * 65536 + (g or 0) * 256 + (b or 0)
+            end
+            return List
+        end
+        local function SubBlocks(p)
+            local List = {}
+            while true do
+                local n = byte(Data, p)
+                if not n or n == 0 then return List, p + 1 end
+                List[#List + 1] = string.sub(Data, p + 1, p + n)
+                p = p + n + 1
+            end
+        end
+
+        local Gif = { Width = U16(7), Height = U16(9), Frames = {} }
+        local Packed, Pos = byte(Data, 11), 14
+        local Global
+        if Packed >= 128 then
+            local Count = 2 ^ (Packed % 8 + 1)
+            Global = Palette(Pos, Count)
+            Pos = Pos + Count * 3
+        end
+
+        local Control = {}
+        while Pos <= #Data do
+            local Kind = byte(Data, Pos)
+            if Kind == 0x21 then
+                if byte(Data, Pos + 1) == 0xF9 then
+                    local Flags = byte(Data, Pos + 3)
+                    Control.Disposal = floor(Flags / 4) % 8
+                    Control.Delay = U16(Pos + 4)
+                    if Flags % 2 == 1 then Control.Clear = byte(Data, Pos + 6) end
+                end
+                local _, After = SubBlocks(Pos + 2)
+                Pos = After
+            elseif Kind == 0x2C then
+                local Frame = {
+                    Left = U16(Pos + 1), Top = U16(Pos + 3), Width = U16(Pos + 5), Height = U16(Pos + 7),
+                    Disposal = Control.Disposal or 0, Delay = Control.Delay or 10, Clear = Control.Clear,
+                }
+                local Flags = byte(Data, Pos + 9)
+                Pos = Pos + 10
+                Frame.Interlaced = floor(Flags / 64) % 2 == 1
+                Frame.Palette = Global
+                if Flags >= 128 then
+                    local Count = 2 ^ (Flags % 8 + 1)
+                    Frame.Palette = Palette(Pos, Count)
+                    Pos = Pos + Count * 3
+                end
+                Frame.MinCode = byte(Data, Pos)
+                Frame.Blocks, Pos = SubBlocks(Pos + 1)
+                Gif.Frames[#Gif.Frames + 1] = Frame
+                Control = {}
+            else
+                break
+            end
+        end
+        return Gif
+    end
+
+    local function Lzw(Blocks, MinCode, Total)
+        local Input = table.concat(Blocks)
+        local Out, Count = {}, 0
+        local Prefix, Suffix, First, Length = {}, {}, {}, {}
+        local Clear = 2 ^ MinCode
+        for i = 0, Clear - 1 do
+            Suffix[i], First[i], Length[i] = i, i, 1
+        end
+        local Size, Next, Prev = MinCode + 1, Clear + 2, nil
+        local Acc, Bits, Pos = 0, 0, 1
+
+        while Count < Total do
+            while Bits < Size do
+                local v = byte(Input, Pos)
+                if not v then return Out end
+                Acc = Acc + v * 2 ^ Bits
+                Bits = Bits + 8
+                Pos = Pos + 1
+            end
+            local Code = Acc % 2 ^ Size
+            Acc = floor(Acc / 2 ^ Size)
+            Bits = Bits - Size
+
+            if Code == Clear then
+                Size, Next, Prev = MinCode + 1, Clear + 2, nil
+            elseif Code == Clear + 1 then
+                break
+            else
+                if Prev and Next < 4096 then
+                    Prefix[Next] = Prev
+                    Suffix[Next] = First[Code < Next and Code or Prev]
+                    First[Next] = First[Prev]
+                    Length[Next] = Length[Prev] + 1
+                    Next = Next + 1
+                    if Next == 2 ^ Size and Size < 12 then Size = Size + 1 end
+                end
+                local Len = Length[Code]
+                if not Len then break end
+                local c = Code
+                for i = Count + Len, Count + 1, -1 do
+                    Out[i] = Suffix[c]
+                    c = Prefix[c]
+                end
+                Count = Count + Len
+                Prev = Code
+            end
+        end
+        return Out
+    end
+
+    -- Save(index, pngString) is called per kept frame. Returns the delays in seconds.
+    function GifTool.Convert(Data, Save, Yield, MaxSize, MaxFrames)
+        local Gif = Parse(Data)
+        local W, H, Total = Gif.Width, Gif.Height, #Gif.Frames
+        if Total == 0 or W == 0 or H == 0 then return nil end
+
+        local Scale = math.min(1, (MaxSize or 420) / math.max(W, H))
+        local OutW, OutH = math.max(1, floor(W * Scale)), math.max(1, floor(H * Scale))
+        local Step = math.ceil(Total / (MaxFrames or 60))
+
+        local Canvas = {}
+        for i = 1, W * H do Canvas[i] = 0 end
+        local Delays, Kept = {}, 0
+
+        for Number, Frame in ipairs(Gif.Frames) do
+            local Indices = Lzw(Frame.Blocks, Frame.MinCode, Frame.Width * Frame.Height)
+            local Backup = {}
+
+            local Rows = {}
+            if Frame.Interlaced then
+                for _, Pass in ipairs({ { 0, 8 }, { 4, 8 }, { 2, 4 }, { 1, 2 } }) do
+                    for y = Pass[1], Frame.Height - 1, Pass[2] do Rows[#Rows + 1] = y end
+                end
+            end
+
+            for Row = 0, Frame.Height - 1 do
+                local y = Frame.Top + (Frame.Interlaced and Rows[Row + 1] or Row)
+                if y < H then
+                    for Col = 0, math.min(Frame.Width, W - Frame.Left) - 1 do
+                        local Index = Indices[Row * Frame.Width + Col + 1]
+                        local At = y * W + Frame.Left + Col + 1
+                        if Frame.Disposal == 3 then Backup[At] = Canvas[At] end
+                        if Index and Index ~= Frame.Clear then
+                            Canvas[At] = Frame.Palette[Index] or 0
+                        end
+                    end
+                end
+            end
+
+            if (Number - 1) % Step == 0 then
+                local Lines = {}
+                for y = 0, OutH - 1 do
+                    local Row = floor(y * H / OutH) * W
+                    local Line = { 0 }
+                    for x = 0, OutW - 1 do
+                        local c = Canvas[Row + floor(x * W / OutW) + 1]
+                        local n = #Line
+                        Line[n + 1] = floor(c / 65536)
+                        Line[n + 2] = floor(c / 256) % 256
+                        Line[n + 3] = c % 256
+                    end
+                    Lines[y + 1] = char(unpack(Line))
+                end
+                Kept = Kept + 1
+                Delays[Kept] = 0
+                Save(Kept, EncodePng(table.concat(Lines), OutW, OutH))
+            end
+            -- browsers treat a 0/1 delay as 100 ms
+            Delays[Kept] = Delays[Kept] + (Frame.Delay < 2 and 10 or Frame.Delay) / 100
+
+            if Frame.Disposal == 2 then
+                for y = Frame.Top, math.min(Frame.Top + Frame.Height, H) - 1 do
+                    for x = Frame.Left, math.min(Frame.Left + Frame.Width, W) - 1 do
+                        Canvas[y * W + x + 1] = 0
+                    end
+                end
+            elseif Frame.Disposal == 3 then
+                for At, c in pairs(Backup) do Canvas[At] = c end
+            end
+            if Yield then Yield() end
+        end
+        return Delays
+    end
+    Library.GifTool = GifTool
+end
+
+-- Converts a GIF once into cached PNG frames. Returns { Frames = {...}, Delays = {...} }
+function Library:LoadGif(Data, Base)
+    local HttpService = game:GetService("HttpService")
+    local Manifest = Base .. ".json"
+    local Delays
+
+    if isfile(Manifest) then
+        local Ok, Decoded = pcall(function()
+            return HttpService:JSONDecode(readfile(Manifest))
+        end)
+        Delays = Ok and Decoded or nil
+    end
+
+    if not Delays then
+        if not Data then
+            return nil
+        end
+
+        local Width = (string.byte(Data, 7) or 0) + (string.byte(Data, 8) or 0) * 256
+        local Height = (string.byte(Data, 9) or 0) + (string.byte(Data, 10) or 0) * 256
+
+        if Width * Height > 1500000 then
+            warn("[Library] GIF is too large, resize it to 800px wide or less")
+            return nil
+        end
+
+        print("[Library] Converting GIF, first time only...")
+
+        local Ok, Result = pcall(self.GifTool.Convert, Data, function(Index, Png)
+            writefile(Base .. "_" .. Index .. ".png", Png)
+        end, function()
+            task.wait()
+        end, 420, 60)
+
+        if not Ok or not Result then
+            warn("[Library] GIF conversion failed: " .. tostring(Result))
+            return nil
+        end
+
+        Delays = Result
+        writefile(Manifest, HttpService:JSONEncode(Delays))
+    end
+
+    local Frames = { }
+
+    for Index = 1, #Delays do
+        local Ok, Asset = pcall(getcustomasset, Base .. "_" .. Index .. ".png")
+
+        if not Ok then
+            return nil
+        end
+
+        Frames[Index] = Asset
+    end
+
+    -- load every frame before playing so it doesn't flicker
+    pcall(function()
+        game:GetService("ContentProvider"):PreloadAsync(Frames)
+    end)
+
+    return { Frames = Frames, Delays = Delays }
+end
+
 -- Accepts: asset id / number, rbxassetid://, local file in workspace, direct image url
 function Library:ResolveBackground(Source)
     if typeof(Source) == "number" then
@@ -5608,6 +6065,15 @@ function Library:ResolveBackground(Source)
     -- Local image file in the executor workspace
     if isfile and getcustomasset and not string.find(Source, "://", 1, true) then
         local Ok, Exists = pcall(isfile, Source)
+
+        if Ok and Exists and string.match(string.lower(Source), "%.gif$") then
+            if not isfolder("LibraryBackgrounds") then
+                makefolder("LibraryBackgrounds")
+            end
+
+            local Data = readfile(Source)
+            return self:LoadGif(Data, "LibraryBackgrounds/local_" .. string.gsub(Source, "[^%w]", "_") .. "_" .. #Data)
+        end
 
         if Ok and Exists then
             local AssetOk, Asset = pcall(getcustomasset, Source)
@@ -5650,6 +6116,12 @@ function Library:ResolveBackground(Source)
             makefolder("LibraryBackgrounds")
         end
 
+        local GifBase = "LibraryBackgrounds/" .. string.format("%x", Hash)
+
+        if isfile(GifBase .. ".json") then
+            return self:LoadGif(nil, GifBase)
+        end
+
         if not isfile(Path) then
             local Ok, Response = pcall(Request, { Url = Source, Method = "GET" })
 
@@ -5662,8 +6134,12 @@ function Library:ResolveBackground(Source)
             local IsPng = Head == "\137PNG"
             local IsJpg = string.sub(Head, 1, 3) == "\255\216\255"
 
+            if Head == "GIF8" then
+                return self:LoadGif(Response.Body, GifBase)
+            end
+
             if not (IsPng or IsJpg) then
-                warn("[Library] Link is not a PNG/JPG image ( use the raw file link )")
+                warn("[Library] Link is not a PNG/JPG/GIF image ( use the raw file link )")
                 return nil
             end
 
